@@ -12,10 +12,20 @@ publish = false
 # Every dependency is declared here once, with a one-line reason.
 # Member crates use `foo = { workspace = true }`.
 [workspace.dependencies]
-tapeta-grid = { path = "crates/tapeta-grid" }
+# Uncomment when first used (cargo warns about unused workspace deps):
+# tapeta-grid = { path = "crates/tapeta-grid" }
 tapeta-render = { path = "crates/tapeta-render" }
 tapeta-wayland = { path = "crates/tapeta-wayland" }
-tapeta-sources = { path = "crates/tapeta-sources" }
+# tapeta-sources = { path = "crates/tapeta-sources" }
+
+# External
+anyhow = "1.0.105"  # error context in the binary
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }  # local time for the clock
+fontdue = "0.9.5"  # pure-Rust glyph rasterizer, no system deps
+smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop"] }  # Wayland: layer-shell, shm, outputs + calloop event loop
+thiserror = "2.0.21"  # typed errors in libraries
+tracing = "0.1.44"  # structured logging
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "ansi"] }  # log output to stderr / journald
 
 [workspace.lints.rust]
 unsafe_code = "deny"            # allowed per-module only, with a SAFETY comment (docs/STYLE.md)

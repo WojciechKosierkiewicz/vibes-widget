@@ -4,7 +4,13 @@ Tekstowa (w stylu TUI) tapeta ze statystykami dla Waylanda i KDE Plasma,
 pomyślana dla pionowego drugiego monitora. Jest lekka, nie przyjmuje
 kliknięć i nie przeszkadza oknom.
 
-> Status: szkielet projektu, przed krokiem 1 (zob. [architektura](docs/ARCHITECTURE.md)).
+> Status: krok 1 gotowy, ekran testowy (zob. [architektura](docs/ARCHITECTURE.md)).
+
+```sh
+cargo run --release -p tapeta -- --list-outputs        # nazwy monitorów
+cargo run --release -p tapeta -- --output HDMI-A-2     # ekran testowy
+cargo run --release -p tapeta -- --output HDMI-A-2 --opacity 50  # przyciemnione tło
+```
 
 ## Budowanie
 

@@ -7,6 +7,12 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow = { workspace = true }
+chrono = { workspace = true }
+tapeta-render.workspace = true
+tapeta-wayland.workspace = true
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 # Internal crates are added here as each step starts using them.
 
 [lints]

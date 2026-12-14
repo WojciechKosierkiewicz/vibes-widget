@@ -28,8 +28,8 @@ kliknięć, nie zasłania okien i zużywa minimum zasobów. Zasady opisuje
 
 ## Powierzchnia Wayland
 
-- Protokół `zwlr_layer_shell_v1`, warstwa **Background** (zapasowo
-  **Bottom**), kotwica do wszystkich krawędzi, wybrany output (np. `DP-2`).
+- Protokół `zwlr_layer_shell_v1`, warstwa **Bottom** (Background na KWin
+  jest pod tapetą Plasmy, zob. ADR 0001), kotwica do wszystkich krawędzi, wybrany output (np. `DP-2`).
 - `keyboard_interactivity = None`.
 - Pusty input region (`wl_region` bez prostokątów) daje przezroczystość
   dla kliknięć.
@@ -41,7 +41,7 @@ Otwarte pytania są w [ADR 0001](adr/0001-rust-layer-shell.md).
 
 | Krok | Zakres | Gotowe, gdy |
 |---|---|---|
-| 1 | Powierzchnia layer-shell + napis/zegar | widać zegar na drugim monitorze, okna są nad nim, kliknięcia przechodzą |
+| 1 ✅ | Powierzchnia layer-shell + napis/zegar | widać zegar na drugim monitorze, okna są nad nim, kliknięcia przechodzą |
 | 2 | `tapeta-grid` + `tapeta-render`, ramki | statyczny układ paneli zgodny ze STYLE.md §16 |
 | 3 | Źródła systemowe: CPU, RAM, sieć, dyski, temperatury | panele aktualizują się w budżecie zasobów |
 | 4 | Konfiguracja TOML, autostart systemd | działa po zalogowaniu bez ręcznego uruchamiania |

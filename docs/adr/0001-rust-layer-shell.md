@@ -30,8 +30,19 @@ Piszemy własny program w Ruście, który rysuje przez `wlr-layer-shell`
   źródła tego nie potwierdzają. Starsze zgłoszenie KDE (bug 450904,
   era Plasmy 5) twierdzi, że KWin tego nie obsługuje. Trzeba to sprawdzić
   na Plasmie 6.8.
-- **Kolejność względem pulpitu Plasmy.** Czy warstwa Background jest nad,
-  czy pod tapetą `plasmashell`? Jeśli pod, używamy warstwy Bottom.
+- **Kolejność względem pulpitu Plasmy: ROZSTRZYGNIĘTE (2026-12-14, Plasma 6.8.4).**
+  Warstwa Background ląduje **pod** tapetą `plasmashell` i jest niewidoczna.
+  Domyślnie używamy więc warstwy **Bottom**: nad pulpitem, pod oknami.
+
+### Wyniki kroku 1 (2026-12-14)
+
+- Monitor docelowy: `HDMI-A-2` (DELL P2425H, 1920×1080 obrócony do 1080×1920, skala 1).
+  Drugi monitor `DP-1` to ultrawide 2560×1080.
+- Font Hack, 56 kolumn, komórka 19×38 px, siatka 56×50.
+- Release, pełne przerysowanie co 1 s: CPU ≈ 0% (poniżej 0,03 s czasu CPU na 30 s),
+  RSS 23 MB, z czego 16 MB to bufory shm (2 × 1080·1920·4 B). Pamięć własna procesu
+  to około 7 MB. Budżet z STYLE.md §8 trzeba doprecyzować: liczymy RSS bez shm
+  albo przechodzimy na jeden bufor.
 
 ## Rozważone alternatywy
 

@@ -10,6 +10,7 @@ columns = 56               # rozmiar fontu jest dobierany tak, by zmieścić tyl
 
 [theme]
 bg = "#0f1115"
+opacity = 0               # nieprzezroczystość tła w %, 0 = widać tapetę pulpitu
 fg = "#c8ccd4"
 dim = "#5c6370"
 accent = "#61afef"

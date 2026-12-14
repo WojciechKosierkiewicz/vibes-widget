@@ -311,6 +311,11 @@ Panele nie zawierają kodów RGB.
 | `warn` | wysokie obciążenie / temperatura | `#e5c07b` |
 | `crit` | krytyczne | `#e06c75` |
 
+- Tło `bg` ma regulowaną nieprzezroczystość (`opacity`, 0–100%, domyślnie
+  0, czyli widać tapetę pulpitu). Na jasnych lub ruchliwych tapetach
+  używamy 40–70%, żeby tekst `dim` był czytelny.
+- Bufor jest w formacie ARGB8888 z **premultiplikowaną alfą** (wymóg
+  Waylanda): kanały koloru są zawsze ≤ alfa.
 - Kolor niesie informację, nie dekorację. Większość ekranu to `fg` i `dim`.
 - Progi `ok`/`warn`/`crit` definiuje źródło danych (np. CPU: 70% i 90%),
   a nie panel.

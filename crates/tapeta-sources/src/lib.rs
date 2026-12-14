@@ -46,7 +46,12 @@ pub(crate) fn http_agent(timeout: Duration) -> ureq::Agent {
 ///
 /// Errors are logged once when a source starts failing and once when it
 /// recovers, not on every attempt (docs/STYLE.md §10).
-pub fn spawn_periodic<T, F>(name: &'static str, interval: Duration, retry: Duration, mut fetch: F) -> Receiver<T>
+pub fn spawn_periodic<T, F>(
+    name: &'static str,
+    interval: Duration,
+    retry: Duration,
+    mut fetch: F,
+) -> Receiver<T>
 where
     T: Send + 'static,
     F: FnMut() -> Result<T, Error> + Send + 'static,

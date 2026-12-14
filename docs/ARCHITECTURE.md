@@ -10,21 +10,33 @@ kliknięć, nie zasłania okien i zużywa minimum zasobów. Zasady opisuje
 ## Przepływ danych
 
 ```
- ┌───────────────┐   kanał    ┌──────────────┐  damage   ┌───────────────┐  bufor  ┌────────────────┐
- │ tapeta-sources│ ─────────▶ │ panele       │ ────────▶ │ tapeta-render │ ──────▶ │ tapeta-wayland │
- │ (wątki,       │  wartości  │ (tapeta bin) │  siatka   │ glify → ARGB  │   shm   │ layer-shell    │
- │  interwały)   │            │ → tapeta-grid│           │               │         │ (KWin)         │
- └───────────────┘            └──────────────┘           └───────────────┘         └────────────────┘
+ tapeta-sources                     tapeta (bin)                tapeta-render           tapeta-wayland
+ ┌──────────────────────┐ kanały   ┌─────────────────────┐     ┌──────────────────┐    ┌──────────────┐
+ │ system  (co 2/10 s)  │────────▶ │ Dashboard           │     │ Buffer ratatui → │    │ layer-shell  │
+ │ pogoda  (wątek 15 m) │────────▶ │  panele = widżety   │───▶ │ tła, glify,      │──▶ │ warstwa      │
+ │ rozkład (wątek 3 h)  │────────▶ │  ratatui → Buffer   │     │ znaki blokowe    │    │ Bottom, shm  │
+ └──────────────────────┘          └─────────────────────┘     └──────────────────┘    └──────────────┘
 ```
 
-1. **Źródła** (`tapeta-sources`) odświeżają dane we własnym rytmie
+1. **Źródła** (`tapeta-sources`): statystyki systemu (`sysinfo`,
+   `amdgpu-sysfs`) są czytane w pętli głównej. Pogoda (Open-Meteo) i rozkład
+   jazdy (GTFS z API otwartych danych Wrocławia) działają w osobnych wątkach
    i wysyłają gotowe wartości kanałem.
-2. **Panele** (moduły w `tapeta`) zamieniają wartości na znaki w swoim
-   prostokącie siatki (`tapeta-grid`). Siatka zaznacza zmienione komórki.
-3. **Renderer** (`tapeta-render`) rysuje tylko zmienione komórki do bufora
-   pikseli, korzystając z cache glifów.
-4. **Wayland** (`tapeta-wayland`) przekazuje bufor kompozytorowi z damage
-   tylko dla zmienionych prostokątów.
+2. **Panele** (`tapeta/src/dashboard.rs`) składają widżety ratatui (Block,
+   LineGauge, Sparkline, Table, BigText) w `Buffer`.
+3. **Renderer** (`tapeta-render`) najpierw rysuje tła komórek
+   z nieprzezroczystością paneli, potem glify (`ab_glyph` z fontem
+   zapasowym na symbole). Znaki blokowe rysuje jako prostokąty.
+4. **Wayland** (`tapeta-wayland`) przekazuje bufor kompozytorowi co sekundę.
+
+## Odjazdy
+
+- Przystanki: `--stop` (domyślnie Pl. Strzegomski i Smolecka). Każdy ma
+  własną kolumnę.
+- Kierunki: odjazdy są grupowane po następnym przystanku, a etykiety
+  pochodzą z `--direction "NASTĘPNY=ETYKIETA"` (domyślnie „→ centrum”
+  i „→ Magnolia”).
+- Szczegóły i uzasadnienie są w [ADR 0002](adr/0002-biblioteki-i-zrodla-danych.md).
 
 ## Powierzchnia Wayland
 
@@ -42,7 +54,8 @@ Otwarte pytania są w [ADR 0001](adr/0001-rust-layer-shell.md).
 | Krok | Zakres | Gotowe, gdy |
 |---|---|---|
 | 1 ✅ | Powierzchnia layer-shell + napis/zegar | widać zegar na drugim monitorze, okna są nad nim, kliknięcia przechodzą |
-| 2 | `tapeta-grid` + `tapeta-render`, ramki | statyczny układ paneli zgodny ze STYLE.md §16 |
-| 3 | Źródła systemowe: CPU, RAM, sieć, dyski, temperatury | panele aktualizują się w budżecie zasobów |
+| 2 ✅ | Renderer bufora ratatui, ramki, motyw | układ paneli zgodny ze STYLE.md §16 |
+| 3 ✅ | Źródła systemowe: CPU, RAM, GPU, sieć, dyski, temperatury, procesy | panele aktualizują się w budżecie zasobów |
 | 4 | Konfiguracja TOML, autostart systemd | działa po zalogowaniu bez ręcznego uruchamiania |
-| 5 | Panele sieciowe: pogoda, kursy NBP, GitHub | cache, praca offline |
+| 5 ✅ | Pogoda (Open-Meteo), odjazdy tramwajów z podziałem na kierunki | cache GTFS, praca offline |
+| 6 | Kursy NBP, GitHub, pozycje pojazdów na żywo (gdy API zacznie się aktualizować) | — |

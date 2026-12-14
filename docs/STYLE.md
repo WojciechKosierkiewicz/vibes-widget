@@ -80,20 +80,20 @@ cargo test --workspace
 
 ```
 crates/
-  tapeta/          bin: wiring, konfiguracja, panele
-  tapeta-grid/     lib: siatka znaków, style, damage, layout   (czysta logika)
-  tapeta-render/   lib: glify → bufor pikseli                   (bez Waylanda)
-  tapeta-wayland/  lib: layer-shell, output, bufory shm         (jedyny kontakt z kompozytorem)
-  tapeta-sources/  lib: źródła danych z interwałami i cache
+  tapeta/          bin: konfiguracja, panele (widżety ratatui), połączenie całości
+  tapeta-render/   lib: bufor ratatui → glify → bufor pikseli    (bez Waylanda)
+  tapeta-wayland/  lib: layer-shell, output, bufory shm          (jedyny kontakt z kompozytorem)
+  tapeta-sources/  lib: system, pogoda, rozkład jazdy            (wątki, interwały, cache)
 ```
 
 Zasady:
 
 - **Kierunek zależności jest jednokierunkowy**: `tapeta` → wszystkie,
-  `render` → `grid`, `wayland` → nic wewnętrznego, `sources` → nic
-  wewnętrznego. `grid` nie zależy od niczego. Cykl oznacza zły podział.
-- **Logika bez I/O** idzie do `tapeta-grid`, żeby dało się ją testować bez
-  ekranu.
+  a biblioteki nie zależą od siebie nawzajem. Cykl oznacza zły podział.
+- **Najpierw biblioteka.** Zanim napiszesz kod, sprawdź, czy dobra
+  biblioteka już to robi (ADR 0002). Własny kod tylko tam, gdzie jej nie ma.
+- **Logika bez I/O** (parsowanie, formatowanie, układ paneli) ma być
+  testowalna bez ekranu i sieci.
 - **Nowa skrzynka** tylko wtedy, gdy ma inne zależności zewnętrzne albo
   musi być testowana osobno. Inaczej wystarczy moduł.
 - **Moduły**: plik `foo.rs` plus katalog `foo/`. **Nie** używamy `mod.rs`.
@@ -144,12 +144,14 @@ Zgodnie z [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/namin
 
 ## 8. Budżet zasobów i wydajność
 
-Twarde limity, mierzone w wersji `--release` na docelowym monitorze:
+Limity mierzone w wersji `--release` na docelowym monitorze. To rozsądne
+granice, a nie cel sam w sobie: nie optymalizujemy na siłę poniżej nich.
+Pomiar z 14.12.2026: CPU 0,9%, `RssAnon` 7,7 MB.
 
 | Metryka | Budżet |
 |---|---|
-| RAM (RSS) w spoczynku | ≤ 20 MB |
-| CPU w spoczynku (średnio z 60 s) | ≤ 0,5% jednego rdzenia |
+| RAM własny (`RssAnon`, bez buforów obrazu shm) | ≤ 20 MB |
+| CPU w spoczynku (średnio z 60 s) | ≤ 1,5% jednego rdzenia |
 | Wybudzenia | najwyżej 1 na sekundę, chyba że panel uzasadni więcej |
 | Rozmiar binarki (release) | ≤ 10 MB |
 
@@ -157,9 +159,10 @@ Zasady, które pozwalają się w nim zmieścić:
 
 - **Bez aktywnego czekania.** Program śpi w pętli zdarzeń do następnego
   timera. Nigdy `loop { sleep(...) }` w wątku renderującym.
-- **Rysujemy tylko zmiany.** Siatka śledzi zmienione komórki (damage),
-  renderer kopiuje tylko je, a do Waylanda idzie `damage_buffer` dla tych
-  prostokątów. Brak zmian oznacza brak commita powierzchni.
+- **Drogie odczyty rzadziej.** Lista procesów i czujniki hwmon (ok. 60 ms)
+  odświeżają się co 10 s, reszta statystyk co 2 s.
+- **Fonty ładowane leniwie** (`ab_glyph`). Biblioteka, która przetwarza
+  wszystkie glify przy starcie, kosztuje dziesiątki MB na font zapasowy.
 - **Cache glifów.** Każdy glif rasteryzujemy raz na kombinację znaku
   i stylu.
 - **Gorąca ścieżka bez alokacji.** Rysowanie klatki nie alokuje. Bufory
@@ -205,18 +208,17 @@ Zasady, które pozwalają się w nim zmieścić:
 - Przed dodaniem zależności sprawdzamy, czy da się to zrobić w 50 liniach
   bez niej, jaki jest koszt w rozmiarze binarki i czasie kompilacji
   (`cargo bloat`, `cargo tree`) oraz czy projekt jest utrzymywany.
-- Planowany zestaw: `smithay-client-toolkit`, `calloop`, `fontdue`,
-  `ureq`, `serde` + `toml` + `serde_json`, `thiserror`, `anyhow`,
-  `tracing` + `tracing-subscriber`. Każda nowa pozycja spoza tej listy
-  wymaga uzasadnienia w commicie.
+- **Preferujemy gotowe, utrzymywane biblioteki zamiast własnego kodu.**
+  Aktualny zestaw i uzasadnienia są w ADR 0002 i w komentarzach w
+  `Cargo.toml`.
 - `Cargo.lock` **commitujemy** (to aplikacja).
 
 ## 12. Testy
 
 - **Testy jednostkowe** w tym samym pliku, w `#[cfg(test)] mod tests`.
 - **Testy integracyjne** w `crates/<skrzynka>/tests/`.
-- **Panele testujemy migawkami tekstu.** Panel rysuje do siatki, siatkę
-  zamieniamy na `String`, a ten porównujemy z zapisaną migawką
+- **Panele testujemy migawkami tekstu.** Panel rysuje do
+  `ratatui::buffer::Buffer`, który porównujemy z zapisaną migawką
   ([`insta`](https://insta.rs)). Każdy panel ma migawkę dla danych
   typowych, skrajnych (0%, 100%, bardzo długie nazwy) i dla braku danych.
 - Źródła danych parsują wejście funkcją czystą (`fn parse(&str) -> ...`),

@@ -34,6 +34,9 @@ pub struct Departure {
     pub line: String,
     /// Destination shown on the vehicle.
     pub headsign: String,
+    /// Name of the next stop. Each platform has exactly one, so it tells
+    /// the direction apart even when headsigns differ.
+    pub next_stop: String,
 }
 
 /// Departures from one stop.
@@ -69,10 +72,21 @@ struct FileMeta {
 /// [`newest_cached`].
 pub fn ensure_latest_feed(cache_dir: &Path) -> Result<PathBuf, Error> {
     let agent = crate::http_agent(Duration::from_secs(120));
-    let meta: DatasetMeta =
-        agent.get(format!("{API}/od2/{GTFS_DATASET}/")).call()?.body_mut().read_json()?;
-    let newest = meta.pliki.iter().max().ok_or(Error::Data("dataset has no files"))?;
-    let file: FileMeta = agent.get(format!("{API}/od2-files/{newest}/")).call()?.body_mut().read_json()?;
+    let meta: DatasetMeta = agent
+        .get(format!("{API}/od2/{GTFS_DATASET}/"))
+        .call()?
+        .body_mut()
+        .read_json()?;
+    let newest = meta
+        .pliki
+        .iter()
+        .max()
+        .ok_or(Error::Data("dataset has no files"))?;
+    let file: FileMeta = agent
+        .get(format!("{API}/od2-files/{newest}/"))
+        .call()?
+        .body_mut()
+        .read_json()?;
 
     fs::create_dir_all(cache_dir)?;
     let target = cache_dir.join(format!("{}.zip", file.nazwa_pliku_bez_rozszerzenia));
@@ -80,7 +94,10 @@ pub fn ensure_latest_feed(cache_dir: &Path) -> Result<PathBuf, Error> {
         return Ok(target);
     }
 
-    tracing::info!("downloading timetable {}", file.nazwa_pliku_bez_rozszerzenia);
+    tracing::info!(
+        "downloading timetable {}",
+        file.nazwa_pliku_bez_rozszerzenia
+    );
     let tmp = target.with_extension("part");
     let mut resp = agent.get(&file.download_url).call()?;
     std::io::copy(&mut resp.body_mut().as_reader(), &mut File::create(&tmp)?)?;
@@ -120,6 +137,7 @@ struct StopTimeRow {
     trip_id: String,
     departure_time: String,
     stop_id: String,
+    stop_sequence: u32,
 }
 
 #[derive(Deserialize)]
@@ -133,6 +151,7 @@ struct TripRow {
 }
 
 #[derive(Deserialize)]
+#[expect(clippy::struct_field_names, reason = "names mirror GTFS columns")]
 struct RouteRow {
     #[serde(alias = "\u{feff}route_id")]
     route_id: String,
@@ -198,27 +217,24 @@ pub fn load(zip_path: &Path, query: &Query<'_>) -> Result<Vec<Timetable>, Error>
     let mut names = query.stop_names.to_vec();
     // stop_id -> index of the stop name in the query.
     let mut stop_ids: HashMap<String, usize> = HashMap::new();
+    // Every stop's name, to label directions by the next stop.
+    let mut all_names: HashMap<String, String> = HashMap::new();
     for row in rows::<StopRow>(&mut zip, "stops.txt")? {
         let row = row?;
-        if let Some(i) = wanted.iter().position(|w| *w == row.stop_name.to_lowercase()) {
-            stop_ids.insert(row.stop_id, i);
-            names[i] = row.stop_name;
+        if let Some(i) = wanted
+            .iter()
+            .position(|w| *w == row.stop_name.to_lowercase())
+        {
+            stop_ids.insert(row.stop_id.clone(), i);
+            names[i].clone_from(&row.stop_name);
         }
+        all_names.insert(row.stop_id, row.stop_name);
     }
     if stop_ids.is_empty() {
         return Err(Error::Data("none of the stops found in timetable"));
     }
 
-    // trip_id -> (stop index, departure time) at our stops.
-    let mut times: HashMap<String, Vec<(usize, u32)>> = HashMap::new();
-    for row in rows::<StopTimeRow>(&mut zip, "stop_times.txt")? {
-        let row = row?;
-        if let Some(&i) = stop_ids.get(&row.stop_id)
-            && let Some(secs) = gtfs_time(&row.departure_time)
-        {
-            times.entry(row.trip_id).or_default().push((i, secs));
-        }
-    }
+    let mut times = read_stop_times(&mut zip, &stop_ids)?;
 
     let mut trips = Vec::new();
     for row in rows::<TripRow>(&mut zip, "trips.txt")? {
@@ -244,38 +260,91 @@ pub fn load(zip_path: &Path, query: &Query<'_>) -> Result<Vec<Timetable>, Error>
         .and_then(|f| gtfs_date(&f.feed_end_date));
 
     let mut per_stop: Vec<Vec<Departure>> = vec![Vec::new(); names.len()];
-    for day in (0..query.days).filter_map(|d| query.from.checked_add_days(chrono::Days::new(d.into()))) {
+    for day in
+        (0..query.days).filter_map(|d| query.from.checked_add_days(chrono::Days::new(d.into())))
+    {
         let active = active_services(&calendar, &exceptions, day);
-        let Some(midnight) = day.and_hms_opt(0, 0, 0) else { continue };
+        let Some(midnight) = day.and_hms_opt(0, 0, 0) else {
+            continue;
+        };
         for (trip, stops) in &trips {
-            let Some((line, route_type)) = routes.get(&trip.route_id) else { continue };
+            let Some((line, route_type)) = routes.get(&trip.route_id) else {
+                continue;
+            };
             if !query.route_types.is_empty() && !query.route_types.contains(route_type) {
                 continue;
             }
             if !active.contains(trip.service_id.as_str()) {
                 continue;
             }
-            for &(i, secs) in stops {
+            for (i, secs, next) in stops {
+                // A trip's last stop has no next stop: nobody boards there.
+                let Some(next_stop) = all_names.get(next) else {
+                    continue;
+                };
                 // GTFS times can exceed 24:00 for trips that run past midnight.
-                per_stop[i].push(Departure {
-                    when: midnight + chrono::Duration::seconds(secs.into()),
+                per_stop[*i].push(Departure {
+                    when: midnight + chrono::Duration::seconds((*secs).into()),
                     line: line.clone(),
                     headsign: trip.trip_headsign.clone(),
+                    next_stop: next_stop.clone(),
                 });
             }
         }
     }
 
-    let feed = zip_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let feed = zip_path
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     Ok(names
         .into_iter()
         .zip(per_stop)
         .map(|(stop_name, mut departures)| {
             departures.sort_by(|a, b| a.when.cmp(&b.when).then_with(|| a.line.cmp(&b.line)));
             departures.dedup();
-            Timetable { stop_name, feed: feed.clone(), valid_until, departures }
+            Timetable {
+                stop_name,
+                feed: feed.clone(),
+                valid_until,
+                departures,
+            }
         })
         .collect())
+}
+
+/// (index of the stop in the query, departure seconds after midnight, next `stop_id`).
+type StopVisit = (usize, u32, String);
+
+/// `trip_id` -> stops of that trip at our stops, with their next stop.
+/// `stop_times.txt` lists each trip's stops in order, so the next stop is the
+/// following row of the same trip.
+fn read_stop_times(
+    zip: &mut zip::ZipArchive<BufReader<File>>,
+    stop_ids: &HashMap<String, usize>,
+) -> Result<HashMap<String, Vec<StopVisit>>, Error> {
+    let mut times: HashMap<String, Vec<StopVisit>> = HashMap::new();
+    let mut pending: Option<(String, u32)> = None; // (trip, sequence) awaiting its next stop
+    for row in rows::<StopTimeRow>(zip, "stop_times.txt")? {
+        let row = row?;
+        if let Some((trip, seq)) = pending.take()
+            && trip == row.trip_id
+            && row.stop_sequence > seq
+            && let Some(last) = times.get_mut(&trip).and_then(|v| v.last_mut())
+        {
+            last.2.clone_from(&row.stop_id);
+        }
+        if let Some(&i) = stop_ids.get(&row.stop_id)
+            && let Some(secs) = gtfs_time(&row.departure_time)
+        {
+            times
+                .entry(row.trip_id.clone())
+                .or_default()
+                .push((i, secs, String::new()));
+            pending = Some((row.trip_id, row.stop_sequence));
+        }
+    }
+
+    Ok(times)
 }
 
 fn rows<'z, T: DeserializeOwned + 'z>(
@@ -286,7 +355,7 @@ fn rows<'z, T: DeserializeOwned + 'z>(
     Ok(csv::Reader::from_reader(file).into_deserialize())
 }
 
-/// Service ids running on `day` according to calendar.txt and calendar_dates.txt.
+/// Service ids running on `day` according to `calendar.txt` and `calendar_dates.txt`.
 fn active_services<'a>(
     calendar: &'a [CalendarRow],
     exceptions: &'a [CalendarDateRow],
@@ -310,7 +379,10 @@ fn active_services<'a>(
         })
         .map(|c| c.service_id.as_str())
         .collect();
-    for e in exceptions.iter().filter(|e| gtfs_date(&e.date) == Some(day)) {
+    for e in exceptions
+        .iter()
+        .filter(|e| gtfs_date(&e.date) == Some(day))
+    {
         match e.exception_type {
             1 => {
                 active.insert(&e.service_id);
@@ -337,8 +409,22 @@ fn gtfs_time(s: &str) -> Option<u32> {
 
 /// Departures at or after `now`, at most `limit`.
 pub fn upcoming(t: &Timetable, now: NaiveDateTime, limit: usize) -> Vec<&Departure> {
+    upcoming_where(t, now, limit, |_| true)
+}
+
+/// Departures at or after `now` matching `keep`, at most `limit`.
+pub fn upcoming_where(
+    t: &Timetable,
+    now: NaiveDateTime,
+    limit: usize,
+    keep: impl Fn(&Departure) -> bool,
+) -> Vec<&Departure> {
     let start = t.departures.partition_point(|d| d.when < now);
-    t.departures[start..].iter().take(limit).collect()
+    t.departures[start..]
+        .iter()
+        .filter(|d| keep(d))
+        .take(limit)
+        .collect()
 }
 
 /// Minutes until `when` (rounded down, never negative).
@@ -361,7 +447,13 @@ mod tests {
     fn calendar_exceptions_add_and_remove_services() {
         let cal = vec![CalendarRow {
             service_id: "WD".into(),
-            monday: 1, tuesday: 1, wednesday: 1, thursday: 1, friday: 1, saturday: 0, sunday: 0,
+            monday: 1,
+            tuesday: 1,
+            wednesday: 1,
+            thursday: 1,
+            friday: 1,
+            saturday: 0,
+            sunday: 0,
             start_date: "20261214".into(),
             end_date: "20261220".into(),
         }];
@@ -371,8 +463,16 @@ mod tests {
         assert!(!active_services(&cal, &[], sat).contains("WD"));
 
         let ex = vec![
-            CalendarDateRow { service_id: "WD".into(), date: "20261214".into(), exception_type: 2 },
-            CalendarDateRow { service_id: "HOL".into(), date: "20261214".into(), exception_type: 1 },
+            CalendarDateRow {
+                service_id: "WD".into(),
+                date: "20261214".into(),
+                exception_type: 2,
+            },
+            CalendarDateRow {
+                service_id: "HOL".into(),
+                date: "20261214".into(),
+                exception_type: 1,
+            },
         ];
         let active = active_services(&cal, &ex, mon);
         assert!(!active.contains("WD"));
@@ -381,10 +481,23 @@ mod tests {
 
     #[test]
     fn upcoming_skips_past_departures() {
-        let at = |h, m| NaiveDate::from_ymd_opt(2026, 12, 14).and_then(|d| d.and_hms_opt(h, m, 0)).expect("valid");
-        let dep = |h, m| Departure { when: at(h, m), line: "10".into(), headsign: "Biskupin".into() };
-        let t = Timetable { stop_name: String::new(), feed: String::new(), valid_until: None,
-            departures: vec![dep(20, 0), dep(20, 10), dep(20, 20)] };
+        let at = |h, m| {
+            NaiveDate::from_ymd_opt(2026, 12, 14)
+                .and_then(|d| d.and_hms_opt(h, m, 0))
+                .expect("valid")
+        };
+        let dep = |h, m| Departure {
+            when: at(h, m),
+            line: "10".into(),
+            headsign: "Biskupin".into(),
+            next_stop: "Młodych Techników".into(),
+        };
+        let t = Timetable {
+            stop_name: String::new(),
+            feed: String::new(),
+            valid_until: None,
+            departures: vec![dep(20, 0), dep(20, 10), dep(20, 20)],
+        };
         let next = upcoming(&t, at(20, 5), 5);
         assert_eq!(next.len(), 2);
         assert_eq!(minutes_until(next[0].when, at(20, 5)), 5);

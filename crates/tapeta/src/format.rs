@@ -19,7 +19,8 @@ pub fn percent(fraction: f64) -> String {
 
 /// `-1,5°C`; `—` when unknown.
 pub fn temp(t: Option<f64>) -> String {
-    t.filter(|v| v.is_finite()).map_or_else(|| "—".into(), |v| format!("{}°C", decimal(v, 0)))
+    t.filter(|v| v.is_finite())
+        .map_or_else(|| "—".into(), |v| format!("{}°C", decimal(v, 0)))
 }
 
 /// Formats with `digits` decimals and a decimal comma.
@@ -41,7 +42,11 @@ fn comma(s: &str) -> String {
     s.replace('.', ",")
 }
 
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "display only")]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "display only"
+)]
 fn to_u64(v: f64) -> u64 {
     if v.is_finite() { v.max(0.0) as u64 } else { 0 }
 }

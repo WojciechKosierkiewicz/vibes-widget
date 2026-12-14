@@ -46,7 +46,7 @@ pub struct SystemSnapshot {
     pub disk_read: f64,
     /// Disk write rate, bytes/s.
     pub disk_write: f64,
-    /// Hottest NVMe drive in °C.
+    /// Hottest `NVMe` drive in °C.
     pub nvme_temp: Option<f64>,
     /// Mounted filesystems.
     pub filesystems: Vec<FsUsage>,
@@ -101,7 +101,11 @@ pub struct Sampler {
     networks: Networks,
     gpu: Option<GpuHandle>,
     last: Instant,
+    slow_at: Option<Instant>,
 }
+
+/// How often processes and temperature sensors are refreshed.
+const SLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Sampler {
     /// Creates a sampler and discovers sensors, disks, interfaces and the GPU.
@@ -122,6 +126,7 @@ impl Sampler {
             networks: Networks::new_with_refreshed_list()?,
             gpu: find_gpu(),
             last: Instant::now(),
+            slow_at: None,
         })
     }
 
@@ -132,17 +137,23 @@ impl Sampler {
 
         self.sys.refresh_cpu_all();
         self.sys.refresh_memory();
-        self.sys.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing()
-                .with_cpu()
-                .with_memory()
-                .with_exe(UpdateKind::Never),
-        );
-        self.components.refresh(false);
         self.disks.refresh(false);
         self.networks.refresh(false);
+        // Processes (~35 ms for ~2000 of them) and hwmon sensors (~25 ms: RAM and
+        // USB sensors are slow to read) are the expensive part, so refresh them
+        // less often. Their last values are reused in between.
+        if self.slow_at.is_none_or(|t| t.elapsed() >= SLOW_EVERY) {
+            self.slow_at = Some(Instant::now());
+            self.sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing()
+                    .with_cpu()
+                    .with_memory()
+                    .with_exe(UpdateKind::Never),
+            );
+            self.components.refresh(false);
+        }
 
         let cpus = self.sys.cpus();
         let temp = |pred: &dyn Fn(&str) -> bool| -> Option<f64> {
@@ -158,7 +169,9 @@ impl Sampler {
             .networks
             .iter()
             .filter(|(name, _)| is_physical_iface(&name.to_string_lossy()))
-            .fold((0, 0), |(r, t), (_, n)| (r + n.received(), t + n.transmitted()));
+            .fold((0, 0), |(r, t), (_, n)| {
+                (r + n.received(), t + n.transmitted())
+            });
         let (rd, wr) = self.disks.iter().fold((0, 0), |(r, w), d| {
             let u = d.usage();
             (r + u.read_bytes, w + u.written_bytes)
@@ -177,7 +190,11 @@ impl Sampler {
         top.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
         top.truncate(6);
 
-        let load = System::load_average().unwrap_or(sysinfo::LoadAvg { one: 0.0, five: 0.0, fifteen: 0.0 });
+        let load = System::load_average().unwrap_or(sysinfo::LoadAvg {
+            one: 0.0,
+            five: 0.0,
+            fifteen: 0.0,
+        });
 
         SystemSnapshot {
             cpu_total: f64::from(self.sys.global_cpu_usage()) / 100.0,
@@ -204,7 +221,10 @@ impl Sampler {
 
 /// Wired/wireless hardware interfaces only (skips lo, docker, veth, bridges, VPNs).
 fn is_physical_iface(name: &str) -> bool {
-    std::path::Path::new("/sys/class/net").join(name).join("device").exists()
+    std::path::Path::new("/sys/class/net")
+        .join(name)
+        .join("device")
+        .exists()
 }
 
 /// One entry per device, skipping /boot and duplicate mounts of the same partition.
@@ -239,11 +259,14 @@ fn find_gpu() -> Option<GpuHandle> {
 
 fn read_gpu(gpu: &GpuHandle) -> GpuSnapshot {
     let hw = gpu.hw_monitors.first();
-    let temps = hw.map(amdgpu_sysfs::hw_mon::HwMon::get_temps).unwrap_or_default();
+    let temps = hw.map_or_else(Default::default, amdgpu_sysfs::hw_mon::HwMon::get_temps);
     let t = |k: &str| temps.get(k).and_then(|t| t.current).map(f64::from);
     GpuSnapshot {
         busy: gpu.get_busy_percent().map_or(0.0, |v| f64::from(v) / 100.0),
-        vram: (gpu.get_used_vram().unwrap_or(0), gpu.get_total_vram().unwrap_or(0)),
+        vram: (
+            gpu.get_used_vram().unwrap_or(0),
+            gpu.get_total_vram().unwrap_or(0),
+        ),
         temp: t("edge"),
         temp_hotspot: t("junction"),
         power_w: hw.and_then(|h| h.get_power_average().or_else(|_| h.get_power_input()).ok()),
@@ -256,7 +279,10 @@ fn average(it: impl Iterator<Item = f64>) -> f64 {
     if n == 0 { 0.0 } else { sum / f64::from(n) }
 }
 
-#[expect(clippy::cast_precision_loss, reason = "counters converted for display only")]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "counters converted for display only"
+)]
 fn to_f64(v: u64) -> f64 {
     v as f64
 }

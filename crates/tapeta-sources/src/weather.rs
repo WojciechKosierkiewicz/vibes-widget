@@ -136,7 +136,13 @@ fn parse(r: Response) -> Weather {
             Some(Hour {
                 time: dt(t)?,
                 temp: r.hourly.temperature_2m.get(i).copied().flatten()?,
-                precip_prob: r.hourly.precipitation_probability.get(i).copied().flatten().unwrap_or(0.0),
+                precip_prob: r
+                    .hourly
+                    .precipitation_probability
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(0.0),
             })
         })
         .collect();
@@ -148,14 +154,33 @@ fn parse(r: Response) -> Weather {
         .map(|(i, date)| Day {
             date: *date,
             weather_code: d.weather_code.get(i).copied().flatten().unwrap_or(0),
-            temp_min: d.temperature_2m_min.get(i).copied().flatten().unwrap_or(f64::NAN),
-            temp_max: d.temperature_2m_max.get(i).copied().flatten().unwrap_or(f64::NAN),
-            precip_prob: d.precipitation_probability_max.get(i).copied().flatten().unwrap_or(0.0),
+            temp_min: d
+                .temperature_2m_min
+                .get(i)
+                .copied()
+                .flatten()
+                .unwrap_or(f64::NAN),
+            temp_max: d
+                .temperature_2m_max
+                .get(i)
+                .copied()
+                .flatten()
+                .unwrap_or(f64::NAN),
+            precip_prob: d
+                .precipitation_probability_max
+                .get(i)
+                .copied()
+                .flatten()
+                .unwrap_or(0.0),
             sunrise: d.sunrise.get(i).and_then(|s| dt(s)),
             sunset: d.sunset.get(i).and_then(|s| dt(s)),
         })
         .collect();
-    Weather { now: r.current, hourly, daily }
+    Weather {
+        now: r.current,
+        hourly,
+        daily,
+    }
 }
 
 /// Polish description of a WMO weather code.
@@ -202,7 +227,11 @@ pub fn icon(code: u8) -> &'static str {
 pub fn compass(deg: f64) -> &'static str {
     const DIRS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
     let idx = ((deg.rem_euclid(360.0) + 22.5) / 45.0).floor();
-    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "0..=8")]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "0..=8"
+    )]
     let i = idx as usize % 8;
     DIRS[i]
 }

@@ -1,4 +1,5 @@
-# Przykładowa konfiguracja tapety.
+# Przykładowa konfiguracja tapety (plan na krok 4: dziś te same ustawienia
+# podaje się opcjami w wierszu poleceń, zob. README).
 # Skopiuj do ~/.config/tapeta/config.toml i dostosuj.
 # Każde pole jest opcjonalne: brak oznacza wartość domyślną.
 
@@ -32,5 +33,18 @@ interval_secs = 2
 
 [[panel]]
 kind = "weather"
-city = "Warszawa"
-interval_secs = 1800
+city = "Wrocław"
+lat = 51.11
+lon = 17.03
+
+[[panel]]
+kind = "departures"
+stops = ["Pl. Strzegomski (Muzeum Współczesne)", "Smolecka"]
+# Kierunek = następny przystanek po danym słupku.
+directions = [
+  { next = "Młodych Techników Akademia Sztuk Teatralnych", label = "→ centrum" },
+  { next = "Dworzec Świebodzki", label = "→ centrum" },
+  { next = "Wrocław Mikołajów (Zachodnia)", label = "→ Magnolia" },
+  { next = "Dolmed", label = "→ Magnolia" },
+  { next = "Śrubowa", label = "→ Magnolia" },
+]

@@ -1,12 +1,15 @@
 //! Rasterizes monospace text into an ARGB8888 pixel buffer.
 //!
-//! Glyphs are rasterized once per character and cached. This crate knows
+//! Glyphs are rasterized once per character and cached. Fonts are parsed
+//! lazily by `ab_glyph`, so a large symbol font costs about its file size. This crate knows
 //! nothing about Wayland: it only writes pixels into a byte slice.
 
 use std::collections::HashMap;
 use std::path::Path;
 
-use fontdue::{Font, FontSettings, Metrics};
+use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
+use ratatui::buffer::Buffer;
+use ratatui::style::{Color, Modifier};
 
 /// Errors returned while loading a font.
 #[derive(Debug, thiserror::Error)]
@@ -90,6 +93,23 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Draws `color` at `opacity` over a rectangle (premultiplied "source over").
+    pub fn fill_rect(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        height: usize,
+        color: Rgb,
+        opacity: u8,
+    ) {
+        for py in y..(y + height).min(self.height) {
+            for px in x..(x + width).min(self.width) {
+                self.blend(px, py, color, opacity);
+            }
+        }
+    }
+
     /// Draws opaque `color` with coverage `alpha` (0..=255) over the pixel at (x, y).
     ///
     /// Premultiplied "source over": every channel, alpha included, is
@@ -112,50 +132,174 @@ impl<'a> Canvas<'a> {
     }
 }
 
+/// A rasterized glyph: coverage bitmap and its offset from the cell's top-left corner.
+struct Raster {
+    left: i32,
+    top: i32,
+    width: usize,
+    height: usize,
+    alpha: Vec<u8>,
+}
+
 /// Draws text on a fixed grid of monospace cells.
 pub struct TextRenderer {
-    font: Font,
-    px: f32,
+    regular: FontVec,
+    bold: Option<FontVec>,
+    /// Tried in order for characters the main font lacks (e.g. weather symbols).
+    fallbacks: Vec<FontVec>,
+    scale: PxScale,
     cell_w: usize,
     cell_h: usize,
     ascent: f32,
-    cache: HashMap<char, (Metrics, Vec<u8>)>,
+    cache: HashMap<(char, bool), Raster>,
 }
 
 impl TextRenderer {
-    /// Loads a font and picks the pixel size so that `columns` cells fill `width_px`.
+    /// Loads a font (and optionally its bold face) and picks the pixel size so
+    /// that `columns` cells fill `width_px`.
     ///
     /// # Errors
     ///
-    /// Returns an error if the font cannot be read or parsed.
-    pub fn fit_columns(path: &Path, width_px: usize, columns: usize) -> Result<Self, Error> {
-        let bytes = std::fs::read(path).map_err(|source| Error::Read {
-            path: path.display().to_string(),
-            source,
-        })?;
-        let font = Font::from_bytes(bytes, FontSettings::default()).map_err(Error::Parse)?;
+    /// Returns an error if a font cannot be read or parsed.
+    pub fn fit_columns(
+        regular: &Path,
+        bold: Option<&Path>,
+        width_px: usize,
+        columns: usize,
+    ) -> Result<Self, Error> {
+        let font = load_font(regular)?;
+        let bold = bold.map(load_font).transpose()?;
 
         // Advance width scales linearly with size: measure at 100 px, then solve.
-        let advance_at_100 = font.metrics('M', 100.0).advance_width;
+        let m = font.glyph_id('M');
+        let advance_at_100 = font.as_scaled(PxScale::from(100.0)).h_advance(m);
         let px = (to_f32(width_px) / to_f32(columns.max(1))) / advance_at_100 * 100.0;
-
-        let line = font.horizontal_line_metrics(px);
-        let ascent = line.map_or(px * 0.8, |l| l.ascent);
-        let line_h = line.map_or(px * 1.2, |l| l.new_line_size);
+        let scale = PxScale::from(px);
+        let scaled = font.as_scaled(scale);
 
         Ok(Self {
-            cell_w: to_usize(font.metrics('M', px).advance_width),
-            cell_h: to_usize(line_h.ceil()),
-            font,
-            px,
-            ascent,
+            cell_w: to_usize(scaled.h_advance(m)),
+            cell_h: to_usize((scaled.height() + scaled.line_gap()).ceil()),
+            ascent: scaled.ascent(),
+            regular: font,
+            bold,
+            fallbacks: Vec::new(),
+            scale,
             cache: HashMap::new(),
         })
+    }
+
+    /// Adds fallback fonts, tried in order for characters missing from the main font.
+    /// Fonts that fail to load are skipped with a warning.
+    #[must_use]
+    pub fn with_fallbacks<'p>(mut self, paths: impl IntoIterator<Item = &'p Path>) -> Self {
+        for p in paths {
+            match load_font(p) {
+                Ok(f) => self.fallbacks.push(f),
+                Err(e) => tracing::warn!("fallback font skipped: {e}"),
+            }
+        }
+        self
     }
 
     /// Cell size in pixels: (width, height).
     pub fn cell_size(&self) -> (usize, usize) {
         (self.cell_w, self.cell_h)
+    }
+
+    /// Grid size in cells that fits a canvas: (columns, rows).
+    pub fn grid_size(&self, canvas: &Canvas<'_>) -> (usize, usize) {
+        (canvas.width / self.cell_w.max(1), canvas.height / self.cell_h.max(1))
+    }
+
+    /// Draws a ratatui buffer: cell backgrounds (at `bg_opacity`) then glyphs.
+    ///
+    /// `color` maps ratatui colors to RGB; returning `None` for a background
+    /// leaves it transparent, for a foreground it falls back to `default_fg`.
+    pub fn draw_buffer(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        buf: &Buffer,
+        bg_opacity: u8,
+        default_fg: Rgb,
+        color: impl Fn(Color) -> Option<Rgb>,
+    ) {
+        let area = buf.area;
+        // Pass 1: backgrounds. Done first so wide glyphs (symbols from fallback
+        // fonts) are not painted over by the next cell's background.
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                let Some(cell) = buf.cell((x, y)) else { continue };
+                if let Some(bg) = color(cell.bg) {
+                    let (col, row) = (usize::from(x), usize::from(y));
+                    canvas.fill_rect(
+                        col * self.cell_w,
+                        row * self.cell_h,
+                        self.cell_w,
+                        self.cell_h,
+                        bg,
+                        bg_opacity,
+                    );
+                }
+            }
+        }
+        // Pass 2: glyphs.
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                let Some(cell) = buf.cell((x, y)) else { continue };
+                let Some(ch) = cell.symbol().chars().next() else { continue };
+                let (col, row) = (usize::from(x), usize::from(y));
+                let fg = color(cell.fg).unwrap_or(default_fg);
+                if self.draw_block(canvas, col, row, ch, fg) {
+                    continue;
+                }
+                let bold = cell.modifier.contains(Modifier::BOLD);
+                self.draw_char(canvas, col, row, ch, fg, bold);
+            }
+        }
+    }
+
+    /// Draws block elements (`█ ▀ ▄ ▌ ▐ ▁…▇ ▏…▉ ▖…▟`) as exact rectangles
+    /// filling the cell, like terminal emulators do. Font glyphs for these
+    /// rarely span the full line height, which leaves stripes between rows.
+    /// Returns `false` for any other character.
+    fn draw_block(&self, canvas: &mut Canvas<'_>, col: usize, row: usize, ch: char, fg: Rgb) -> bool {
+        let (w, h) = (self.cell_w, self.cell_h);
+        let (x0, y0) = (col * w, row * h);
+        let mut rect = |fx0: usize, fy0: usize, fx1: usize, fy1: usize, den_x: usize, den_y: usize| {
+            let (ax, bx) = (x0 + w * fx0 / den_x, x0 + w * fx1 / den_x);
+            let (ay, by) = (y0 + h * fy0 / den_y, y0 + h * fy1 / den_y);
+            canvas.fill_rect(ax, ay, bx - ax, by - ay, fg, 0xff);
+        };
+        let code = u32::from(ch);
+        match code {
+            0x2588 => rect(0, 0, 1, 1, 1, 1),            // █ full
+            0x2580 => rect(0, 0, 1, 1, 1, 2),            // ▀ upper half
+            0x2594 => rect(0, 0, 1, 1, 1, 8),            // ▔ upper eighth
+            0x2590 => rect(1, 0, 2, 1, 2, 1),            // ▐ right half
+            0x2595 => rect(7, 0, 8, 1, 8, 1),            // ▕ right eighth
+            // ▁▂▃▄▅▆▇ lower n/8
+            0x2581..=0x2587 => {
+                let n = (code - 0x2580) as usize;
+                rect(0, 8 - n, 1, 8, 1, 8);
+            }
+            // ▉▊▋▌▍▎▏ left n/8
+            0x2589..=0x258F => {
+                let n = (0x2590 - code) as usize;
+                rect(0, 0, n, 1, 8, 1);
+            }
+            // Quadrants ▖▗▘▙▚▛▜▝▞▟: bits = upper-left, upper-right, lower-left, lower-right.
+            0x2596..=0x259F => {
+                const Q: [u8; 10] = [0b0010, 0b0001, 0b1000, 0b1011, 0b1001, 0b1110, 0b1101, 0b0100, 0b0110, 0b0111];
+                let bits = Q[(code - 0x2596) as usize];
+                if bits & 0b1000 != 0 { rect(0, 0, 1, 1, 2, 2); }
+                if bits & 0b0100 != 0 { rect(1, 0, 2, 1, 2, 2); }
+                if bits & 0b0010 != 0 { rect(0, 1, 1, 2, 2, 2); }
+                if bits & 0b0001 != 0 { rect(1, 1, 2, 2, 2, 2); }
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Draws `text` starting at grid cell (`col`, `row`). One char per cell.
@@ -168,37 +312,93 @@ impl TextRenderer {
         fg: Rgb,
     ) {
         for (i, ch) in text.chars().enumerate() {
-            self.draw_char(canvas, col + i, row, ch, fg);
+            self.draw_char(canvas, col + i, row, ch, fg, false);
         }
     }
 
-    fn draw_char(&mut self, canvas: &mut Canvas<'_>, col: usize, row: usize, ch: char, fg: Rgb) {
+    fn draw_char(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        col: usize,
+        row: usize,
+        ch: char,
+        fg: Rgb,
+        bold: bool,
+    ) {
         if ch == ' ' {
             return;
         }
-        let px = self.px;
-        let font = &self.font;
-        let (m, bitmap) = self
-            .cache
-            .entry(ch)
-            .or_insert_with(|| font.rasterize(ch, px));
+        if !self.cache.contains_key(&(ch, bold)) {
+            let raster = self.rasterize(ch, bold);
+            self.cache.insert((ch, bold), raster);
+        }
+        let Some(g) = self.cache.get(&(ch, bold)) else { return };
 
-        let origin_x = to_f32(col * self.cell_w);
-        let baseline = to_f32(row * self.cell_h) + self.ascent;
-        // fontdue: ymin is the offset of the bitmap bottom from the baseline (y up).
-        let left = origin_x + to_f32_i(m.xmin);
-        let top = baseline - to_f32_i(m.ymin) - to_f32(m.height);
-        let (Some(left), Some(top)) = (to_pos(left), to_pos(top)) else {
-            return;
-        };
-
-        for gy in 0..m.height {
-            for gx in 0..m.width {
-                let alpha = bitmap[gy * m.width + gx];
-                canvas.blend(left + gx, top + gy, fg, alpha);
+        let x0 = i64::try_from(col * self.cell_w).unwrap_or(0) + i64::from(g.left);
+        let y0 = i64::try_from(row * self.cell_h).unwrap_or(0) + i64::from(g.top);
+        for gy in 0..g.height {
+            for gx in 0..g.width {
+                let (Ok(x), Ok(y)) = (
+                    usize::try_from(x0 + i64::try_from(gx).unwrap_or(0)),
+                    usize::try_from(y0 + i64::try_from(gy).unwrap_or(0)),
+                ) else {
+                    continue;
+                };
+                canvas.blend(x, y, fg, g.alpha[gy * g.width + gx]);
             }
         }
     }
+
+    fn rasterize(&self, ch: char, bold: bool) -> Raster {
+        let main = match (&self.bold, bold) {
+            (Some(b), true) => b,
+            _ => &self.regular,
+        };
+        let (font, scale) = if main.glyph_id(ch).0 != 0 {
+            (main, self.scale)
+        } else if let Some(f) = self.fallbacks.iter().find(|f| f.glyph_id(ch).0 != 0) {
+            // Symbol fonts are often wider than a cell: shrink to fit about 1.6 cells.
+            let advance = f.as_scaled(self.scale).h_advance(f.glyph_id(ch));
+            let limit = to_f32(self.cell_w) * 1.6;
+            let k = if advance > limit { limit / advance } else { 1.0 };
+            (f, PxScale::from(self.scale.y * k))
+        } else {
+            (main, self.scale)
+        };
+        // Baseline at the main font's ascent so all fonts line up.
+        let glyph = font.glyph_id(ch).with_scale_and_position(scale, point(0.0, self.ascent));
+        let Some(outline) = font.outline_glyph(glyph) else {
+            return Raster { left: 0, top: 0, width: 0, height: 0, alpha: Vec::new() };
+        };
+        let b = outline.px_bounds();
+        let (width, height) = (to_usize(b.width()), to_usize(b.height()));
+        let mut alpha = vec![0u8; width * height];
+        outline.draw(|x, y, c| {
+            let i = usize::try_from(y).unwrap_or(0) * width + usize::try_from(x).unwrap_or(0);
+            if let Some(a) = alpha.get_mut(i) {
+                *a = to_u8(c * 255.0);
+            }
+        });
+        Raster { left: to_i32(b.min.x), top: to_i32(b.min.y), width, height, alpha }
+    }
+}
+
+fn load_font(path: &Path) -> Result<FontVec, Error> {
+    let bytes = std::fs::read(path).map_err(|source| Error::Read {
+        path: path.display().to_string(),
+        source,
+    })?;
+    FontVec::try_from_vec(bytes).map_err(|_| Error::Parse("invalid font file"))
+}
+
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=255")]
+fn to_u8(v: f32) -> u8 {
+    v.clamp(0.0, 255.0).round() as u8
+}
+
+#[expect(clippy::cast_possible_truncation, reason = "glyph offsets are small")]
+fn to_i32(v: f32) -> i32 {
+    v.floor() as i32
 }
 
 #[expect(
@@ -209,11 +409,6 @@ fn to_f32(v: usize) -> f32 {
     v as f32
 }
 
-#[expect(clippy::cast_precision_loss, reason = "glyph offsets are small")]
-fn to_f32_i(v: i32) -> f32 {
-    v as f32
-}
-
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -221,17 +416,6 @@ fn to_f32_i(v: i32) -> f32 {
 )]
 fn to_usize(v: f32) -> usize {
     v.max(0.0).round() as usize
-}
-
-/// Converts a pixel coordinate to an index; `None` if it is off-canvas (negative).
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "checked non-negative; screen coordinates fit in usize"
-)]
-fn to_pos(v: f32) -> Option<usize> {
-    let v = v.round();
-    if v < 0.0 { None } else { Some(v as usize) }
 }
 
 #[cfg(test)]

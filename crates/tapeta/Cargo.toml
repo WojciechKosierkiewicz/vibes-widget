@@ -9,10 +9,15 @@ publish.workspace = true
 [dependencies]
 anyhow = { workspace = true }
 chrono = { workspace = true }
+dirs = "7.0.0"
+humansize = "2.1.3"
+ratatui = { workspace = true }
 tapeta-render.workspace = true
+tapeta-sources.workspace = true
 tapeta-wayland.workspace = true
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+tui-big-text = { workspace = true }
 # Internal crates are added here as each step starts using them.
 
 [lints]

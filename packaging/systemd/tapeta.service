@@ -1,0 +1,20 @@
+# Instalacja:
+#   cp packaging/systemd/tapeta.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now tapeta.service
+[Unit]
+Description=tapeta: TUI-style statistics wallpaper
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.cargo/bin/tapeta
+Restart=on-failure
+RestartSec=5
+Environment=RUST_LOG=info
+# Limit bezpieczeństwa zgodny z budżetem (docs/STYLE.md §8):
+MemoryMax=64M
+CPUQuota=10%
+
+[Install]
+WantedBy=graphical-session.target

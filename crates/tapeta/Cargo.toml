@@ -1,0 +1,13 @@
+[package]
+name = "tapeta"
+description = "Text-mode (TUI-style) statistics wallpaper for Wayland / KDE Plasma"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Internal crates are added here as each step starts using them.
+
+[lints]
+workspace = true

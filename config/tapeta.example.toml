@@ -1,0 +1,35 @@
+# Przykładowa konfiguracja tapety.
+# Skopiuj do ~/.config/tapeta/config.toml i dostosuj.
+# Każde pole jest opcjonalne: brak oznacza wartość domyślną.
+
+[display]
+output = "DP-2"            # nazwa monitora (np. z `kscreen-doctor -o`)
+layer = "background"       # background | bottom
+font = "/usr/share/fonts/jetbrains-mono-fonts/JetBrainsMono-Regular.otf"
+columns = 56               # rozmiar fontu jest dobierany tak, by zmieścić tyle kolumn
+
+[theme]
+bg = "#0f1115"
+fg = "#c8ccd4"
+dim = "#5c6370"
+accent = "#61afef"
+ok = "#98c379"
+warn = "#e5c07b"
+crit = "#e06c75"
+
+# Panele rysowane od góry w podanej kolejności.
+[[panel]]
+kind = "clock"
+
+[[panel]]
+kind = "system"            # CPU, RAM, temperatury
+interval_secs = 2
+
+[[panel]]
+kind = "network"
+interval_secs = 2
+
+[[panel]]
+kind = "weather"
+city = "Warszawa"
+interval_secs = 1800
